@@ -13,8 +13,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("@artistaproducer")]
 [assembly: AssemblyProduct("MailCopier Setup")]
 [assembly: AssemblyCopyright("2026")]
-[assembly: AssemblyVersion("1.2.2.0")]
-[assembly: AssemblyFileVersion("1.2.2.0")]
+[assembly: AssemblyVersion("1.2.3.0")]
+[assembly: AssemblyFileVersion("1.2.3.0")]
 
 namespace MailCopierSetup
 {
@@ -32,7 +32,7 @@ namespace MailCopierSetup
     sealed class SetupForm : Form
     {
         const string AppName = "MailCopier";
-        const string AppVersion = "1.2.2";
+        const string AppVersion = "1.2.3";
         const string Publisher = "@artistaproducer";
         const string Website = "https://dsorak.com";
         const string MailtoProgId = "MailCopier.mailto";
@@ -48,6 +48,8 @@ namespace MailCopierSetup
         Button closeButton;
         Panel footerPanel;
         Panel suggestionPanel;
+        readonly string installDirectory;
+        bool isReinstallMode;
         bool isInstalling;
 
         [DllImport("shell32.dll")]
@@ -55,6 +57,8 @@ namespace MailCopierSetup
 
         public SetupForm()
         {
+            installDirectory = GetInstallDirectory();
+            isReinstallMode = DetectExistingInstall();
             Text = AppName + " - Instalador";
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -107,7 +111,7 @@ namespace MailCopierSetup
             pathTitleLabel.Size = new Size(170, 20);
 
             pathValueLabel = new Label();
-            pathValueLabel.Text = GetInstallDirectory();
+            pathValueLabel.Text = installDirectory;
             pathValueLabel.Font = new Font("Consolas", 8.7f);
             pathValueLabel.Location = new Point(22, 202);
             pathValueLabel.Size = new Size(556, 34);
@@ -146,7 +150,6 @@ namespace MailCopierSetup
             logBox.DetectUrls = false;
 
             installButton = new Button();
-            installButton.Text = "Instalar";
             installButton.Location = new Point(292, 12);
             installButton.Size = new Size(138, 36);
             installButton.Click += delegate { StartInstall(); };
@@ -182,6 +185,8 @@ namespace MailCopierSetup
             Controls.Add(suggestionPanel);
             Controls.Add(logBox);
             Controls.Add(footerPanel);
+
+            RefreshInstallMode();
         }
 
         void StartInstall()
@@ -193,11 +198,14 @@ namespace MailCopierSetup
             installButton.Enabled = false;
             closeButton.Enabled = false;
             SetRecommendation(
-                "Instalando. Espera a que termine el proceso.",
+                isReinstallMode
+                    ? "Reinstalando. El setup intentara detener MailCopier antes de copiar los archivos."
+                    : "Instalando. Espera a que termine el proceso.",
                 Color.FromArgb(70, 70, 70),
                 Color.FromArgb(245, 246, 247));
             logBox.Clear();
-            AppendLog("Inicio de instalacion de MailCopier " + AppVersion + ".");
+            AppendLog(
+                "Inicio de " + (isReinstallMode ? "reinstalacion" : "instalacion") + " de MailCopier " + AppVersion + ".");
 
             var thread = new Thread(DoInstall);
             thread.IsBackground = true;
@@ -206,7 +214,7 @@ namespace MailCopierSetup
 
         void DoInstall()
         {
-            string installDir = GetInstallDirectory();
+            string installDir = installDirectory;
             string exePath = Path.Combine(installDir, "MailCopier.exe");
             string uninstallPath = Path.Combine(installDir, "Uninstaller.exe");
             string icoPath = Path.Combine(installDir, "icon.ico");
@@ -214,9 +222,14 @@ namespace MailCopierSetup
 
             try
             {
-                SetStatus("Cerrando version anterior...", 8);
+                if (isReinstallMode)
+                    AppendLog("Se detecto una instalacion existente. El setup intentara detener MailCopier para reinstalar.");
+
+                SetStatus(isReinstallMode ? "Preparando reinstalacion..." : "Cerrando version anterior...", 8);
                 AppendLog("Cerrando cualquier instancia previa de MailCopier.");
                 StopRunningMailCopier();
+                WaitForFileRelease(exePath, 10000);
+                WaitForFileRelease(uninstallPath, 6000);
 
                 SetStatus("Creando directorio de instalacion...", 18);
                 AppendLog("Directorio de instalacion: " + installDir);
@@ -253,12 +266,20 @@ namespace MailCopierSetup
                     "Sugerencia: si Windows pregunta como abrir enlaces mailto:, elige MailCopier.",
                     Color.FromArgb(0, 116, 85));
                 AppendLog("Ya puedes cerrar este setup.", Color.FromArgb(0, 116, 85));
-                FinishInstall(true, "Instalacion completada. Revisa las notas de abajo y luego cierra el setup.");
+                FinishInstall(
+                    true,
+                    isReinstallMode
+                        ? "Reinstalacion completada. Revisa las notas de abajo y luego cierra el setup."
+                        : "Instalacion completada. Revisa las notas de abajo y luego cierra el setup.");
             }
             catch (Exception ex)
             {
                 AppendLog("Error durante la instalacion: " + ex.Message, Color.FromArgb(170, 40, 40));
-                FinishInstall(false, "La instalacion no termino bien. Revisa el detalle de abajo.");
+                FinishInstall(
+                    false,
+                    isReinstallMode
+                        ? "La reinstalacion no termino bien. Revisa el detalle de abajo."
+                        : "La instalacion no termino bien. Revisa el detalle de abajo.");
             }
         }
 
@@ -273,6 +294,7 @@ namespace MailCopierSetup
             isInstalling = false;
             closeButton.Enabled = true;
             installButton.Enabled = !success;
+            RefreshInstallMode();
             SetRecommendation(
                 message,
                 success ? Color.FromArgb(0, 116, 85) : Color.FromArgb(170, 40, 40),
@@ -330,6 +352,39 @@ namespace MailCopierSetup
             suggestionPanel.BackColor = backColor;
         }
 
+        void RefreshInstallMode()
+        {
+            isReinstallMode = DetectExistingInstall();
+            installButton.Text = isReinstallMode ? "Reinstalar" : "Instalar";
+
+            if (isInstalling)
+                return;
+
+            if (isReinstallMode)
+            {
+                statusLabel.Text = "Listo para reinstalar.";
+                SetRecommendation(
+                    "Se detecto una instalacion previa. Puedes reinstalar y el setup cerrara MailCopier por ti.",
+                    Color.FromArgb(0, 116, 85),
+                    Color.FromArgb(236, 248, 243));
+            }
+            else
+            {
+                statusLabel.Text = "Listo para instalar.";
+                SetRecommendation(
+                    "Las sugerencias y el resultado se mostraran aqui.",
+                    Color.FromArgb(70, 70, 70),
+                    Color.FromArgb(245, 246, 247));
+            }
+        }
+
+        bool DetectExistingInstall()
+        {
+            return
+                File.Exists(Path.Combine(installDirectory, "MailCopier.exe")) ||
+                File.Exists(Path.Combine(installDirectory, "Uninstaller.exe"));
+        }
+
         static string GetInstallDirectory()
         {
             return Path.Combine(
@@ -339,35 +394,108 @@ namespace MailCopierSetup
 
         static void StopRunningMailCopier()
         {
-            Process[] processes = Process.GetProcessesByName("MailCopier");
-            foreach (Process process in processes)
+            for (int pass = 0; pass < 4; pass++)
             {
-                try
+                bool foundRunning = false;
+                Process[] processes = Process.GetProcessesByName("MailCopier");
+                foreach (Process process in processes)
                 {
-                    if (process.HasExited)
-                        continue;
+                    try
+                    {
+                        if (process.HasExited)
+                            continue;
 
-                    process.Kill();
-                    process.WaitForExit(4000);
+                        foundRunning = true;
+                        process.Kill();
+                        if (!process.WaitForExit(5000))
+                            throw new IOException("MailCopier sigue en ejecucion.");
+                    }
+                    catch { }
+                    finally
+                    {
+                        process.Dispose();
+                    }
                 }
-                catch { }
-                finally
-                {
-                    process.Dispose();
-                }
+
+                if (!foundRunning)
+                    return;
+
+                Thread.Sleep(400);
             }
         }
 
         static void WriteResourceToFile(string resourceName, string path)
+        {
+            byte[] bytes = ReadResourceBytes(resourceName);
+            Exception lastError = null;
+
+            for (int attempt = 0; attempt < 8; attempt++)
+            {
+                try
+                {
+                    WaitForFileRelease(path, 1500);
+
+                    using (var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
+                        file.Write(bytes, 0, bytes.Length);
+
+                    return;
+                }
+                catch (IOException ex)
+                {
+                    lastError = ex;
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    lastError = ex;
+                }
+
+                StopRunningMailCopier();
+                Thread.Sleep(500);
+            }
+
+            if (lastError != null)
+                throw lastError;
+        }
+
+        static byte[] ReadResourceBytes(string resourceName)
         {
             using (Stream resource = Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName))
             {
                 if (resource == null)
                     throw new FileNotFoundException("No se encontro el recurso embebido " + resourceName + ".");
 
-                using (var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
-                    resource.CopyTo(file);
+                using (var memory = new MemoryStream())
+                {
+                    resource.CopyTo(memory);
+                    return memory.ToArray();
+                }
             }
+        }
+
+        static void WaitForFileRelease(string path, int timeoutMs)
+        {
+            if (!File.Exists(path))
+                return;
+
+            DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            while (DateTime.UtcNow <= deadline)
+            {
+                try
+                {
+                    using (var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                        return;
+                }
+                catch (IOException)
+                {
+                    Thread.Sleep(250);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    Thread.Sleep(250);
+                }
+            }
+
+            throw new IOException("El archivo sigue en uso: " + path);
         }
 
         static void RegisterAppPaths(string exePath, string installDir)
