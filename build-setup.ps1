@@ -3,71 +3,6 @@ $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 
-function Stop-MailCopierProcesses {
-    for ($pass = 0; $pass -lt 4; $pass++) {
-        $processes = Get-Process -Name MailCopier -ErrorAction SilentlyContinue
-        if (-not $processes) {
-            return
-        }
-
-        $processes | Stop-Process -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 500
-    }
-}
-
-function Wait-FileReleased {
-    param(
-        [string]$Path,
-        [int]$TimeoutMs = 10000
-    )
-
-    if (-not (Test-Path $Path)) {
-        return
-    }
-
-    $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMs)
-    while ([DateTime]::UtcNow -le $deadline) {
-        try {
-            $stream = [System.IO.File]::Open(
-                $Path,
-                [System.IO.FileMode]::Open,
-                [System.IO.FileAccess]::ReadWrite,
-                [System.IO.FileShare]::None)
-
-            $stream.Dispose()
-            return
-        }
-        catch {
-            Start-Sleep -Milliseconds 250
-        }
-    }
-
-    throw "El archivo sigue en uso: $Path"
-}
-
-function Copy-WithRetry {
-    param(
-        [string]$Source,
-        [string]$Destination
-    )
-
-    $lastError = $null
-    for ($attempt = 0; $attempt -lt 8; $attempt++) {
-        try {
-            Wait-FileReleased -Path $Destination -TimeoutMs 1500
-            Copy-Item $Source $Destination -Force
-            return
-        }
-        catch {
-            $lastError = $_
-            Stop-MailCopierProcesses
-            Start-Sleep -Milliseconds 500
-        }
-    }
-
-    throw $lastError
-}
-
 if (-not (Test-Path $csc)) {
     $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework\v4.0.30319\csc.exe"
 }
@@ -102,11 +37,12 @@ try {
 
     $installDir = Join-Path $env:LOCALAPPDATA "MailCopier"
     if (Test-Path $installDir) {
-        Stop-MailCopierProcesses
-        Copy-WithRetry MailCopier.exe (Join-Path $installDir "MailCopier.exe")
-        Copy-WithRetry Uninstaller.exe (Join-Path $installDir "Uninstaller.exe")
-        Copy-WithRetry icon.ico (Join-Path $installDir "icon.ico")
-        Copy-WithRetry icon.png (Join-Path $installDir "icon.png")
+        Get-Process -Name MailCopier -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 500
+        Copy-Item MailCopier.exe (Join-Path $installDir "MailCopier.exe") -Force
+        Copy-Item Uninstaller.exe (Join-Path $installDir "Uninstaller.exe") -Force
+        Copy-Item icon.ico (Join-Path $installDir "icon.ico") -Force
+        Copy-Item icon.png (Join-Path $installDir "icon.png") -Force
     }
 
     Get-Item MailCopier.exe, Uninstaller.exe, MailCopier-Setup.exe |

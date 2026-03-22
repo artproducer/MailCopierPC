@@ -14,8 +14,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("@artistaproducer")]
 [assembly: AssemblyProduct("MailCopier")]
 [assembly: AssemblyCopyright("2026")]
-[assembly: AssemblyVersion("1.2.3.0")]
-[assembly: AssemblyFileVersion("1.2.3.0")]
+[assembly: AssemblyVersion("1.2.2.0")]
+[assembly: AssemblyFileVersion("1.2.2.0")]
 
 namespace MailCopier
 {
