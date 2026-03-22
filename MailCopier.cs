@@ -1,27 +1,33 @@
 using System;
-using System.IO;
-using System.IO.Pipes;
-using System.Windows.Forms;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Threading;
-using System.Runtime.InteropServices;
+using System.IO;
+using System.IO.Pipes;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
 
 [assembly: AssemblyTitle("MailCopier")]
 [assembly: AssemblyDescription("Copia emails al portapapeles al hacer clic en cualquier enlace mailto:")]
 [assembly: AssemblyCompany("@artistaproducer")]
 [assembly: AssemblyProduct("MailCopier")]
 [assembly: AssemblyCopyright("2026")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyFileVersion("1.2.1.0")]
 
 namespace MailCopier
 {
+    sealed class AppLaunch
+    {
+        public string Email;
+    }
+
     static class Program
     {
         const string MutexName = "MailCopier_SingleInstance_Mutex";
-        const string PipeName  = "MailCopier_IPC_Pipe";
+        const string PipeName = "MailCopier_IPC_Pipe";
 
         [STAThread]
         static void Main(string[] args)
@@ -29,210 +35,240 @@ namespace MailCopier
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
-            string email = ParseEmail(args);
+            AppLaunch launch = ParseLaunch(args);
 
             bool createdNew;
             var mutex = new Mutex(true, MutexName, out createdNew);
 
             if (!createdNew)
             {
-                // Ya hay una instancia corriendo → enviarle el email y salir
-                if (!string.IsNullOrEmpty(email))
-                    SendToPrimary(email, PipeName);
+                if (!string.IsNullOrEmpty(launch.Email))
+                    SendToPrimary(launch.Email);
+
                 mutex.Close();
                 return;
             }
 
-            // Primera instancia → abrir la ventana oculta del tray
+            BackgroundRuntime runtime = null;
+
             try
             {
-                Application.Run(new TrayHost(email, PipeName));
+                AutoStartRegistration.EnsureInstalled();
+
+                runtime = new BackgroundRuntime(PipeName);
+
+                if (!string.IsNullOrEmpty(launch.Email))
+                    runtime.QueueEmail(launch.Email);
+
+                Application.Run();
             }
             finally
             {
+                if (runtime != null)
+                    runtime.Dispose();
+
                 mutex.ReleaseMutex();
                 mutex.Close();
             }
         }
 
-        static string ParseEmail(string[] args)
+        static AppLaunch ParseLaunch(string[] args)
         {
-            if (args.Length == 0) return "";
-            string arg = args[0];
+            var launch = new AppLaunch { Email = "" };
+
+            if (args == null || args.Length == 0)
+                return launch;
+
+            launch.Email = ParseEmail(args[0] ?? "");
+            return launch;
+        }
+
+        static string ParseEmail(string arg)
+        {
+            if (string.IsNullOrWhiteSpace(arg))
+                return "";
+
             if (arg.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase))
                 arg = arg.Substring(7);
+
             int q = arg.IndexOf('?');
-            if (q >= 0) arg = arg.Substring(0, q);
+            if (q >= 0)
+                arg = arg.Substring(0, q);
+
             return Uri.UnescapeDataString(arg).Trim();
         }
 
-        static void SendToPrimary(string email, string pipeName)
+        static void SendToPrimary(string email)
         {
             try
             {
-                using (var client = new NamedPipeClientStream(".", pipeName, PipeDirection.Out))
+                using (var client = new NamedPipeClientStream(".", PipeName, PipeDirection.Out))
                 {
                     client.Connect(1500);
+
                     using (var sw = new StreamWriter(client))
+                    {
+                        sw.AutoFlush = true;
                         sw.WriteLine(email);
+                    }
                 }
             }
             catch { }
         }
     }
 
-    // ────────────────────────────────────────────────────────────────────────────
-    //  TrayHost: Form invisible que actúa como message-pump del UI thread
-    //  y aloja el NotifyIcon del system tray
-    // ────────────────────────────────────────────────────────────────────────────
-    class TrayHost : Form
+    sealed class BackgroundRuntime : IDisposable
     {
-        private NotifyIcon trayIcon;
-        private Thread     pipeThread;
-        private bool       running    = true;
-        private ToastForm  currentToast;
-        private string     pipeName;
+        readonly string pipeName;
+        readonly Control invoker;
+        Thread pipeThread;
+        bool running = true;
+        ToastForm currentToast;
 
-        public TrayHost(string firstEmail, string pipe)
+        public BackgroundRuntime(string pipe)
         {
-            this.pipeName = pipe;
+            pipeName = pipe;
+            invoker = new Control();
 
-            // Ventana completamente invisible
-            this.Text            = "MailCopier";
-            this.ShowInTaskbar   = false;
-            this.WindowState     = FormWindowState.Minimized;
-            this.FormBorderStyle = FormBorderStyle.None;
-            this.Size            = new Size(1, 1);
-            this.Opacity         = 0;
-
-            SetupTray();
+            IntPtr handle = invoker.Handle;
             StartPipeServer();
-
-            if (!string.IsNullOrEmpty(firstEmail))
-            {
-                // Pequeño delay para que el form esté listo
-                var t = new System.Windows.Forms.Timer { Interval = 200 };
-                t.Tick += delegate
-                {
-                    t.Stop();
-                    t.Dispose();
-                    HandleEmail(firstEmail);
-                };
-                t.Start();
-            }
         }
 
-        protected override void SetVisibleCore(bool value)
+        public void QueueEmail(string email)
         {
-            // Nunca mostrarse
-            if (!IsHandleCreated) CreateHandle();
-            base.SetVisibleCore(false);
-        }
+            if (string.IsNullOrEmpty(email))
+                return;
 
-        private void SetupTray()
-        {
-            string installDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-            Icon icon = null;
-            string icoPath = Path.Combine(installDir, "icon.ico");
-            if (File.Exists(icoPath))
-                try { icon = new Icon(icoPath); } catch { }
-            if (icon == null) icon = SystemIcons.Application;
-
-            var menu      = new ContextMenuStrip();
-            var titleItem = new ToolStripMenuItem("MailCopier — activo");
-            titleItem.Enabled = false;
-            var exitItem  = new ToolStripMenuItem("Salir");
-            exitItem.Click += delegate { ExitApp(); };
-
-            menu.Items.Add(titleItem);
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(exitItem);
-
-            trayIcon = new NotifyIcon
+            var timer = new System.Windows.Forms.Timer { Interval = 200 };
+            timer.Tick += delegate
             {
-                Icon             = icon,
-                Text             = "MailCopier — listo para copiar emails",
-                Visible          = true,
-                ContextMenuStrip = menu
+                timer.Stop();
+                timer.Dispose();
+                HandleEmail(email);
             };
+            timer.Start();
         }
 
-        private void StartPipeServer()
+        void StartPipeServer()
         {
             pipeThread = new Thread(PipeLoop);
             pipeThread.IsBackground = true;
             pipeThread.Start();
         }
 
-        private void PipeLoop()
+        void PipeLoop()
         {
             while (running)
             {
                 try
                 {
                     using (var server = new NamedPipeServerStream(
-                        pipeName, PipeDirection.In, 1,
-                        PipeTransmissionMode.Byte, PipeOptions.Asynchronous))
+                        pipeName,
+                        PipeDirection.In,
+                        1,
+                        PipeTransmissionMode.Byte,
+                        PipeOptions.Asynchronous))
                     {
                         server.WaitForConnection();
+
                         using (var sr = new StreamReader(server))
                         {
                             string email = sr.ReadLine();
                             if (!string.IsNullOrEmpty(email))
                             {
                                 string captured = email;
-                                this.BeginInvoke(new Action(delegate { HandleEmail(captured); }));
+                                invoker.BeginInvoke(new Action(delegate { HandleEmail(captured); }));
                             }
                         }
                     }
                 }
                 catch (ObjectDisposedException) { break; }
-                catch (ThreadAbortException)  { break; }
-                catch { Thread.Sleep(200); }
+                catch (ThreadAbortException) { break; }
+                catch (InvalidOperationException)
+                {
+                    if (!running) break;
+                    Thread.Sleep(200);
+                }
+                catch
+                {
+                    Thread.Sleep(200);
+                }
             }
         }
 
-        private void HandleEmail(string email)
+        void HandleEmail(string email)
         {
             try { Clipboard.SetText(email); } catch { }
 
             if (currentToast != null && !currentToast.IsDisposed && currentToast.Visible)
             {
                 currentToast.ReplaceEmail(email);
+                return;
             }
-            else
-            {
-                currentToast = new ToastForm(email);
-                currentToast.Show();
-            }
+
+            if (currentToast != null && !currentToast.IsDisposed)
+                currentToast.Close();
+
+            currentToast = new ToastForm(email);
+            currentToast.FormClosed += delegate { currentToast = null; };
+            currentToast.Show();
         }
 
-        private void ExitApp()
+        public void Dispose()
         {
             running = false;
-            trayIcon.Visible = false;
-            trayIcon.Dispose();
-            Application.Exit();
-        }
 
-        protected override void OnFormClosed(FormClosedEventArgs e)
-        {
-            running = false;
-            base.OnFormClosed(e);
+            if (currentToast != null && !currentToast.IsDisposed)
+                currentToast.Close();
+
+            if (invoker != null && !invoker.IsDisposed)
+                invoker.Dispose();
         }
     }
 
-    // ────────────────────────────────────────────────────────────────────────────
-    //  ToastForm: notificación flotante
-    // ────────────────────────────────────────────────────────────────────────────
+    static class AutoStartRegistration
+    {
+        const string StartupRunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        const string StartupValueName = "MailCopier";
+
+        public static void EnsureInstalled()
+        {
+            try
+            {
+                string exePath = Assembly.GetExecutingAssembly().Location;
+                string command = Quote(exePath);
+
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(StartupRunKey))
+                {
+                    if (key == null) return;
+
+                    object currentValue = key.GetValue(StartupValueName);
+                    if (!string.Equals(currentValue as string, command, StringComparison.Ordinal))
+                        key.SetValue(StartupValueName, command, RegistryValueKind.String);
+                }
+            }
+            catch { }
+        }
+
+        static string Quote(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+                return "";
+
+            return "\"" + path + "\"";
+        }
+    }
+
     public class ToastForm : Form
     {
-        private System.Windows.Forms.Timer fadeTimer;
-        private System.Windows.Forms.Timer closeTimer;
-        private float  opacity   = 0f;
-        private bool   fadingOut = false;
-        private Label  titleLabel;
-        private Label  subLabel;
+        System.Windows.Forms.Timer fadeTimer;
+        System.Windows.Forms.Timer closeTimer;
+        float opacity = 0f;
+        bool fadingOut = false;
+        Label titleLabel;
+        Label subLabel;
+        PictureBox iconBox;
+        Image iconImage;
 
         [DllImport("dwmapi.dll", PreserveSig = false)]
         static extern void DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
@@ -244,87 +280,108 @@ namespace MailCopier
             SetupTimers();
         }
 
+        protected override bool ShowWithoutActivation
+        {
+            get { return true; }
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= 0x00000080;
+                cp.ExStyle |= 0x08000000;
+                return cp;
+            }
+        }
+
         public void ReplaceEmail(string newEmail)
         {
-            string display = newEmail.Length > 40 ? newEmail.Substring(0, 37) + "..." : newEmail;
-            titleLabel.Text = "Copiado al portapapeles";
-            subLabel.Text   = display;
-
+            subLabel.Text = ShortEmail(newEmail);
             fadingOut = false;
-            opacity   = 1f;
-            this.Opacity = 1f;
+            opacity = 1f;
+            Opacity = 1f;
+
             fadeTimer.Stop();
             closeTimer.Stop();
-            closeTimer.Interval = 1000;
+            closeTimer.Interval = 1300;
             closeTimer.Start();
         }
 
-        private void InitializeComponent(string email)
+        void InitializeComponent(string email)
         {
-            this.FormBorderStyle = FormBorderStyle.None;
-            this.ShowInTaskbar   = false;
-            this.TopMost         = true;
-            this.StartPosition   = FormStartPosition.Manual;
-            this.Size            = new Size(360, 90);
-            this.Opacity         = 0;
-            this.BackColor       = Color.FromArgb(18, 18, 18);
-            this.DoubleBuffered  = true;
-            this.Region          = new Region(RoundedRect(new Rectangle(0, 0, 360, 90), 12));
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+            Size = new Size(364, 96);
+            Opacity = 0;
+            BackColor = Color.FromArgb(18, 18, 18);
+            DoubleBuffered = true;
+            Region = new Region(RoundedRect(new Rectangle(0, 0, 364, 96), 16));
 
-            try { int pref = 2; DwmSetWindowAttribute(this.Handle, 33, ref pref, sizeof(int)); } catch { }
+            try
+            {
+                int pref = 2;
+                DwmSetWindowAttribute(Handle, 33, ref pref, sizeof(int));
+            }
+            catch { }
 
             string installDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
             string icoPath = Path.Combine(installDir, "icon.ico");
-            if (File.Exists(icoPath)) try { this.Icon = new Icon(icoPath); } catch { }
-
-
-            PictureBox iconBox = new PictureBox
+            if (File.Exists(icoPath))
             {
-                Location  = new Point(16, 16),
-                Size      = new Size(52, 52),
-                SizeMode  = PictureBoxSizeMode.Zoom,
-                BackColor = Color.Transparent
-            };
+                try { Icon = new Icon(icoPath); } catch { }
+            }
+
+            iconBox = new PictureBox();
+            iconBox.Location = new Point(16, 16);
+            iconBox.Size = new Size(56, 56);
+            iconBox.SizeMode = PictureBoxSizeMode.Zoom;
+            iconBox.BackColor = Color.Transparent;
+
             string pngPath = Path.Combine(installDir, "icon.png");
-            if (File.Exists(pngPath)) try { iconBox.Image = Image.FromFile(pngPath); } catch { }
-
-            titleLabel = new Label
+            if (File.Exists(pngPath))
             {
-                Font      = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(0, 210, 130),
-                Location  = new Point(80, 14),
-                Size      = new Size(268, 22),
-                Text      = email != null ? "Copiado al portapapeles" : "MailCopier activo",
-                TextAlign = ContentAlignment.MiddleLeft
-            };
-
-            subLabel = new Label
-            {
-                Location  = new Point(80, 38),
-                Size      = new Size(268, 38),
-                TextAlign = ContentAlignment.MiddleLeft
-            };
-
-            if (email != null)
-            {
-                string display = email.Length > 40 ? email.Substring(0, 37) + "..." : email;
-                subLabel.Text      = display;
-                subLabel.Font      = new Font("Consolas", 8.5f);
-                subLabel.ForeColor = Color.White;
-            }
-            else
-            {
-                subLabel.Text      = "Listo para copiar emails";
-                subLabel.Font      = new Font("Segoe UI", 8f);
-                subLabel.ForeColor = Color.FromArgb(155, 165, 160);
+                try
+                {
+                    iconImage = Image.FromFile(pngPath);
+                    iconBox.Image = iconImage;
+                }
+                catch { }
             }
 
-            this.Controls.Add(iconBox);
-            this.Controls.Add(titleLabel);
-            this.Controls.Add(subLabel);
+            titleLabel = new Label();
+            titleLabel.Font = new Font("Segoe UI Semibold", 10f, FontStyle.Bold);
+            titleLabel.ForeColor = Color.FromArgb(0, 210, 130);
+            titleLabel.Location = new Point(86, 14);
+            titleLabel.Size = new Size(258, 24);
+            titleLabel.Text = "Copiado al portapapeles";
+            titleLabel.TextAlign = ContentAlignment.MiddleLeft;
+
+            subLabel = new Label();
+            subLabel.Location = new Point(86, 40);
+            subLabel.Size = new Size(258, 40);
+            subLabel.Text = ShortEmail(email);
+            subLabel.TextAlign = ContentAlignment.MiddleLeft;
+            subLabel.Font = new Font("Consolas", 8.8f);
+            subLabel.ForeColor = Color.White;
+
+            Controls.Add(iconBox);
+            Controls.Add(titleLabel);
+            Controls.Add(subLabel);
         }
 
-        private GraphicsPath RoundedRect(Rectangle bounds, int radius)
+        string ShortEmail(string email)
+        {
+            if (string.IsNullOrEmpty(email))
+                return "";
+
+            return email.Length > 40 ? email.Substring(0, 37) + "..." : email;
+        }
+
+        GraphicsPath RoundedRect(Rectangle bounds, int radius)
         {
             int d = radius * 2;
             var path = new GraphicsPath();
@@ -336,25 +393,24 @@ namespace MailCopier
             return path;
         }
 
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-        }
-
-        private void PositionWindow()
+        void PositionWindow()
         {
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-            this.Location = new Point(wa.Right - Width - 16, wa.Bottom - Height - 16);
+            Location = new Point(wa.Right - Width - 16, wa.Bottom - Height - 16);
         }
 
-        private void SetupTimers()
+        void SetupTimers()
         {
             fadeTimer = new System.Windows.Forms.Timer { Interval = 15 };
             fadeTimer.Tick += OnFadeTick;
             fadeTimer.Start();
 
-            closeTimer = new System.Windows.Forms.Timer { Interval = 1000 };
-            closeTimer.Tick += delegate { closeTimer.Stop(); StartFadeOut(); };
+            closeTimer = new System.Windows.Forms.Timer { Interval = 1300 };
+            closeTimer.Tick += delegate
+            {
+                closeTimer.Stop();
+                StartFadeOut();
+            };
             closeTimer.Start();
         }
 
@@ -363,40 +419,96 @@ namespace MailCopier
             if (!fadingOut)
             {
                 fadingOut = true;
-                if (!fadeTimer.Enabled) fadeTimer.Start();
+                if (!fadeTimer.Enabled)
+                    fadeTimer.Start();
             }
         }
 
-        private void OnFadeTick(object sender, EventArgs e)
+        void OnFadeTick(object sender, EventArgs e)
         {
             if (!fadingOut)
             {
                 opacity = Math.Min(1f, opacity + 0.10f);
-                this.Opacity = opacity;
-                if (opacity >= 1f) fadeTimer.Stop();
+                Opacity = opacity;
+                if (opacity >= 1f)
+                    fadeTimer.Stop();
             }
             else
             {
                 opacity = Math.Max(0f, opacity - 0.08f);
-                this.Opacity = opacity;
-                if (opacity <= 0f) this.Hide();
+                Opacity = opacity;
+                if (opacity <= 0f)
+                    Close();
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath borderPath = RoundedRect(new Rectangle(0, 0, Width - 1, Height - 1), 16))
+            using (var borderPen = new Pen(Color.FromArgb(52, 0, 210, 130), 1f))
+            {
+                e.Graphics.DrawPath(borderPen, borderPath);
             }
         }
 
         protected override void OnControlAdded(ControlEventArgs e)
         {
             base.OnControlAdded(e);
-            e.Control.Click      += delegate { StartFadeOut(); };
+            e.Control.Click += delegate { StartFadeOut(); };
             e.Control.MouseEnter += delegate { closeTimer.Stop(); };
-            e.Control.MouseLeave += delegate { if (!fadingOut) { closeTimer.Interval = 1500; closeTimer.Start(); } };
+            e.Control.MouseLeave += delegate
+            {
+                if (!fadingOut)
+                {
+                    closeTimer.Interval = 1600;
+                    closeTimer.Start();
+                }
+            };
         }
 
-        protected override void OnMouseClick(MouseEventArgs e)  { base.OnMouseClick(e); StartFadeOut(); }
-        protected override void OnMouseEnter(EventArgs e)       { base.OnMouseEnter(e); closeTimer.Stop(); }
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            base.OnMouseClick(e);
+            StartFadeOut();
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            base.OnMouseEnter(e);
+            closeTimer.Stop();
+        }
+
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            if (!fadingOut) { closeTimer.Interval = 1500; closeTimer.Start(); }
+            if (!fadingOut)
+            {
+                closeTimer.Interval = 1600;
+                closeTimer.Start();
+            }
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            if (fadeTimer != null)
+            {
+                fadeTimer.Stop();
+                fadeTimer.Dispose();
+            }
+
+            if (closeTimer != null)
+            {
+                closeTimer.Stop();
+                closeTimer.Dispose();
+            }
+
+            if (iconImage != null)
+                iconImage.Dispose();
+
+            base.OnFormClosed(e);
         }
     }
 }
