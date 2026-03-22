@@ -13,8 +13,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("@artistaproducer")]
 [assembly: AssemblyProduct("MailCopier Setup")]
 [assembly: AssemblyCopyright("2026")]
-[assembly: AssemblyVersion("1.2.1.0")]
-[assembly: AssemblyFileVersion("1.2.1.0")]
+[assembly: AssemblyVersion("1.2.2.0")]
+[assembly: AssemblyFileVersion("1.2.2.0")]
 
 namespace MailCopierSetup
 {
@@ -32,7 +32,7 @@ namespace MailCopierSetup
     sealed class SetupForm : Form
     {
         const string AppName = "MailCopier";
-        const string AppVersion = "1.2.1";
+        const string AppVersion = "1.2.2";
         const string Publisher = "@artistaproducer";
         const string Website = "https://dsorak.com";
         const string MailtoProgId = "MailCopier.mailto";
@@ -43,9 +43,11 @@ namespace MailCopierSetup
         Label recommendationLabel;
         Label pathValueLabel;
         ProgressBar progressBar;
-        TextBox logBox;
+        RichTextBox logBox;
         Button installButton;
         Button closeButton;
+        Panel footerPanel;
+        Panel suggestionPanel;
         bool isInstalling;
 
         [DllImport("shell32.dll")]
@@ -58,7 +60,8 @@ namespace MailCopierSetup
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
-            ClientSize = new Size(580, 470);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            ClientSize = new Size(600, 520);
             Font = new Font("Segoe UI", 9f);
 
             Icon formIcon = LoadIconResource("icon.ico");
@@ -107,44 +110,66 @@ namespace MailCopierSetup
             pathValueLabel.Text = GetInstallDirectory();
             pathValueLabel.Font = new Font("Consolas", 8.7f);
             pathValueLabel.Location = new Point(22, 202);
-            pathValueLabel.Size = new Size(530, 34);
+            pathValueLabel.Size = new Size(556, 34);
 
             progressBar = new ProgressBar();
             progressBar.Location = new Point(22, 242);
-            progressBar.Size = new Size(400, 20);
+            progressBar.Size = new Size(556, 20);
             progressBar.Minimum = 0;
             progressBar.Maximum = 100;
 
             statusLabel = new Label();
             statusLabel.Text = "Listo para instalar.";
             statusLabel.Location = new Point(22, 268);
-            statusLabel.Size = new Size(400, 20);
+            statusLabel.Size = new Size(556, 20);
+
+            suggestionPanel = new Panel();
+            suggestionPanel.Location = new Point(22, 294);
+            suggestionPanel.Size = new Size(556, 44);
+            suggestionPanel.BackColor = Color.FromArgb(245, 246, 247);
 
             recommendationLabel = new Label();
             recommendationLabel.Text = "Las sugerencias y el resultado se mostraran aqui.";
             recommendationLabel.ForeColor = Color.FromArgb(70, 70, 70);
-            recommendationLabel.Location = new Point(22, 292);
-            recommendationLabel.Size = new Size(530, 20);
+            recommendationLabel.Font = new Font("Segoe UI Semibold", 9f);
+            recommendationLabel.Location = new Point(12, 12);
+            recommendationLabel.Size = new Size(532, 20);
+            suggestionPanel.Controls.Add(recommendationLabel);
 
-            logBox = new TextBox();
-            logBox.Location = new Point(22, 318);
-            logBox.Size = new Size(530, 102);
-            logBox.Multiline = true;
+            logBox = new RichTextBox();
+            logBox.Location = new Point(22, 348);
+            logBox.Size = new Size(556, 96);
             logBox.ReadOnly = true;
-            logBox.ScrollBars = ScrollBars.Vertical;
+            logBox.ScrollBars = RichTextBoxScrollBars.Vertical;
             logBox.BackColor = Color.White;
+            logBox.BorderStyle = BorderStyle.FixedSingle;
+            logBox.DetectUrls = false;
 
             installButton = new Button();
             installButton.Text = "Instalar";
-            installButton.Location = new Point(442, 239);
-            installButton.Size = new Size(110, 30);
+            installButton.Location = new Point(292, 12);
+            installButton.Size = new Size(138, 36);
             installButton.Click += delegate { StartInstall(); };
 
             closeButton = new Button();
             closeButton.Text = "Cerrar setup";
-            closeButton.Location = new Point(442, 275);
-            closeButton.Size = new Size(110, 30);
+            closeButton.Location = new Point(440, 12);
+            closeButton.Size = new Size(138, 36);
             closeButton.Click += delegate { Close(); };
+
+            footerPanel = new Panel();
+            footerPanel.Location = new Point(0, 460);
+            footerPanel.Size = new Size(600, 60);
+            footerPanel.BackColor = Color.FromArgb(244, 244, 244);
+
+            var footerDivider = new Panel();
+            footerDivider.Dock = DockStyle.Top;
+            footerDivider.Height = 1;
+            footerDivider.BackColor = Color.FromArgb(220, 220, 220);
+
+            footerPanel.Controls.Add(footerDivider);
+            footerPanel.Controls.Add(installButton);
+            footerPanel.Controls.Add(closeButton);
 
             Controls.Add(logo);
             Controls.Add(titleLabel);
@@ -154,10 +179,9 @@ namespace MailCopierSetup
             Controls.Add(pathValueLabel);
             Controls.Add(progressBar);
             Controls.Add(statusLabel);
-            Controls.Add(recommendationLabel);
+            Controls.Add(suggestionPanel);
             Controls.Add(logBox);
-            Controls.Add(installButton);
-            Controls.Add(closeButton);
+            Controls.Add(footerPanel);
         }
 
         void StartInstall()
@@ -168,7 +192,10 @@ namespace MailCopierSetup
             isInstalling = true;
             installButton.Enabled = false;
             closeButton.Enabled = false;
-            recommendationLabel.Text = "Instalando. Espera a que termine el proceso.";
+            SetRecommendation(
+                "Instalando. Espera a que termine el proceso.",
+                Color.FromArgb(70, 70, 70),
+                Color.FromArgb(245, 246, 247));
             logBox.Clear();
             AppendLog("Inicio de instalacion de MailCopier " + AppVersion + ".");
 
@@ -222,13 +249,15 @@ namespace MailCopierSetup
 
                 SetStatus("Instalacion completada.", 100);
                 AppendLog("MailCopier se instalo correctamente.");
-                AppendLog("Sugerencia: si Windows pregunta como abrir enlaces mailto:, elige MailCopier.");
-                AppendLog("Ya puedes cerrar este setup.");
+                AppendLog(
+                    "Sugerencia: si Windows pregunta como abrir enlaces mailto:, elige MailCopier.",
+                    Color.FromArgb(0, 116, 85));
+                AppendLog("Ya puedes cerrar este setup.", Color.FromArgb(0, 116, 85));
                 FinishInstall(true, "Instalacion completada. Revisa las notas de abajo y luego cierra el setup.");
             }
             catch (Exception ex)
             {
-                AppendLog("Error durante la instalacion: " + ex.Message);
+                AppendLog("Error durante la instalacion: " + ex.Message, Color.FromArgb(170, 40, 40));
                 FinishInstall(false, "La instalacion no termino bien. Revisa el detalle de abajo.");
             }
         }
@@ -244,8 +273,10 @@ namespace MailCopierSetup
             isInstalling = false;
             closeButton.Enabled = true;
             installButton.Enabled = !success;
-            recommendationLabel.Text = message;
-            recommendationLabel.ForeColor = success ? Color.FromArgb(0, 120, 70) : Color.FromArgb(170, 40, 40);
+            SetRecommendation(
+                message,
+                success ? Color.FromArgb(0, 116, 85) : Color.FromArgb(170, 40, 40),
+                success ? Color.FromArgb(236, 248, 243) : Color.FromArgb(252, 239, 239));
             closeButton.Text = "Cerrar setup";
         }
 
@@ -263,18 +294,40 @@ namespace MailCopierSetup
 
         void AppendLog(string text)
         {
+            AppendLog(text, Color.Black);
+        }
+
+        void AppendLog(string text, Color color)
+        {
             if (InvokeRequired)
             {
-                BeginInvoke((Action)delegate { AppendLog(text); });
+                BeginInvoke((Action)delegate { AppendLog(text, color); });
                 return;
             }
 
             if (logBox.TextLength > 0)
                 logBox.AppendText(Environment.NewLine);
 
+            logBox.SelectionStart = logBox.TextLength;
+            logBox.SelectionLength = 0;
+            logBox.SelectionColor = color;
             logBox.AppendText(text);
+            logBox.SelectionColor = logBox.ForeColor;
             logBox.SelectionStart = logBox.TextLength;
             logBox.ScrollToCaret();
+        }
+
+        void SetRecommendation(string text, Color foreColor, Color backColor)
+        {
+            if (InvokeRequired)
+            {
+                BeginInvoke((Action)delegate { SetRecommendation(text, foreColor, backColor); });
+                return;
+            }
+
+            recommendationLabel.Text = text;
+            recommendationLabel.ForeColor = foreColor;
+            suggestionPanel.BackColor = backColor;
         }
 
         static string GetInstallDirectory()
@@ -570,8 +623,10 @@ namespace MailCopierSetup
             if (isInstalling)
             {
                 e.Cancel = true;
-                recommendationLabel.Text = "La instalacion sigue en curso. Espera a que termine y luego cierra el setup.";
-                recommendationLabel.ForeColor = Color.FromArgb(170, 110, 0);
+                SetRecommendation(
+                    "La instalacion sigue en curso. Espera a que termine y luego cierra el setup.",
+                    Color.FromArgb(170, 110, 0),
+                    Color.FromArgb(255, 246, 219));
             }
 
             base.OnFormClosing(e);
