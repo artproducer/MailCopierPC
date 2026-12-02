@@ -1,0 +1,21 @@
+[package]
+name = "mailcopier-setup"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "MailCopier-Setup"
+path = "src/main.rs"
+
+[dependencies]
+eframe.workspace = true
+egui.workspace = true
+flate2.workspace = true
+mailcopier-common = { path = "../common" }
+
+[build-dependencies]
+flate2.workspace = true
+winresource.workspace = true

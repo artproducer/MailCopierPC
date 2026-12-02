@@ -1,0 +1,13 @@
+[package]
+name = "mailcopier-common"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[dependencies]
+egui.workspace = true
+image.workspace = true
+windows-sys.workspace = true
+windows.workspace = true

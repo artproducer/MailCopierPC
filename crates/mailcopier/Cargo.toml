@@ -1,0 +1,21 @@
+[package]
+name = "mailcopier"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "MailCopier"
+path = "src/main.rs"
+
+[dependencies]
+eframe.workspace = true
+egui.workspace = true
+mailcopier-common = { path = "../common" }
+raw-window-handle.workspace = true
+windows-sys.workspace = true
+
+[build-dependencies]
+winresource.workspace = true

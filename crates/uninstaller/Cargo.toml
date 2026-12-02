@@ -1,0 +1,19 @@
+[package]
+name = "mailcopier-uninstaller"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "Uninstaller"
+path = "src/main.rs"
+
+[dependencies]
+eframe.workspace = true
+egui.workspace = true
+mailcopier-common = { path = "../common" }
+
+[build-dependencies]
+winresource.workspace = true
